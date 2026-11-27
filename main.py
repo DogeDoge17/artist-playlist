@@ -1,3 +1,5 @@
+from __future__ import annotations
+
 import spotipy
 import sys
 import os
@@ -5,9 +7,13 @@ from pathlib import Path
 from spotipy.oauth2 import SpotifyOAuth
 from datetime import datetime
 from dotenv import load_dotenv
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from spotipy import Album
 
 env_path = Path(".") / ".env"
-load_dotenv(dotenv_path=env_path)
+_ = load_dotenv(dotenv_path=env_path)
 
 CLIENTID = os.getenv("SPOTIPY_CLIENT_ID")
 CLIENTSECRET = os.getenv("SPOTIPY_CLIENT_SECRET")
@@ -17,7 +23,7 @@ if CLIENTID == "" or CLIENTSECRET == "" or CLIENTID == None or CLIENTSECRET == N
         "Go to the spotify dashboard and put in your client id and secret into the .env file"
     )
     with open(".env", "w") as f:
-        f.write("SPOTIPY_CLIENT_ID=\nSPOTIPY_CLIENT_SECRET=")
+        _ = f.write("SPOTIPY_CLIENT_ID=\nSPOTIPY_CLIENT_SECRET=")
     exit(1)
 
 if len(sys.argv) == 2 and (sys.argv[1] == "-h" or sys.argv[1] == "--help"):
@@ -28,24 +34,32 @@ if len(sys.argv) == 2 and (sys.argv[1] == "-h" or sys.argv[1] == "--help"):
     )
     exit(1)
 
-artistsID = []
-extraAlbumID = []
+artistsID: list[str] = []
+extraAlbumID: list[str] = []
 playlistName = ""
 
 chrisSorting = False
+targList = ""
 
 if len(sys.argv) > 2:
     artistsID.append(sys.argv[1])
     playlistName = sys.argv[2]
 
     album = False
+    existingList = False
     for i in range(3, len(sys.argv)):
         if album:
             extraAlbumID.append(sys.argv[i])
             album = False
             continue
+        if existingList and targList == "":
+            targList = sys.argv[i]
+            continue
         if sys.argv[i] == "-a":
             album = True
+            continue
+        if sys.argv[i] == "--replace":
+            existingList = True
             continue
         if sys.argv[i] == "--chris":
             chrisSorting = True
@@ -66,7 +80,7 @@ sp = spotipy.Spotify(
     )
 )
 
-albums = []
+albums: list[Album] = []
 
 for artist in artistsID:
     results = sp.artist_albums(
@@ -75,7 +89,10 @@ for artist in artistsID:
     albums.extend(results["items"])
 
     while results["next"]:
-        results = sp.next(results)
+        nextResults = sp.next(results)
+        if nextResults is None:
+            break
+        results = nextResults
         albums.extend(results["items"])
 
 if len(extraAlbumID) > 0:
@@ -88,8 +105,8 @@ albums.sort(
     key=lambda x: datetime.strptime(x["release_date"], "%Y-%m-%d"), reverse=chrisSorting
 )
 
-foundSongs = set()
-theArts = set()
+foundSongs: set[str] = set()
+theArts: set[str] = set()
 
 for artist in artistsID:
     artRes = sp.artist(artist)
@@ -97,23 +114,28 @@ for artist in artistsID:
 
 user_id = sp.me()["id"]
 
-playlist = sp.user_playlist_create(
-    user=user_id,
-    name=playlistName,
-    public=True,
-    description=f"all songs from {", ".join(theArts)}",
-)
 
-for album in albums:
-    print(album["name"], "-", album["release_date"])
-    songRes = sp.album_tracks(album["uri"])
-    songs = []
+playlist = ""
+if targList == "":
+    playlist = sp.user_playlist_create(
+        user=user_id,
+        name=playlistName,
+        public=True,
+        description=f"all songs from {", ".join(theArts)}",
+    )["id"]
+else:
+    playlist = targList
+
+for albumInfo in albums:
+    print(albumInfo["name"], "-", albumInfo["release_date"])
+    songRes = sp.album_tracks(albumInfo["uri"])
+    songs: list[str] = []
     for song in songRes["items"]:
         uri = song["uri"]
         artists = [artist["name"] for artist in song["artists"]]
 
         foundArtist = any(artist in theArts for artist in artists) or any(
-            album["uri"].split(":")[2] in s for s in extraAlbumID
+            albumInfo["uri"].split(":")[2] in s for s in extraAlbumID
         )
 
         if uri not in foundSongs and foundArtist:
@@ -121,4 +143,8 @@ for album in albums:
             songs.append(uri)
             print("\t", song["name"], artists)
     if len(songs) != 0:
-        sp.playlist_add_items(playlist["id"], songs)
+        if targList != "":
+            _ = sp.playlist_replace_items(playlist, songs)
+            targList = ""
+        else:
+            _ = sp.playlist_add_items(playlist, songs)
